@@ -1387,7 +1387,8 @@ pub fn BrotliEncoderMaxCompressedSizeMulti(input_size: usize, num_threads: usize
 }
 
 pub fn BrotliEncoderMaxCompressedSize(input_size: usize) -> usize {
-    let magic_size = 16usize;
+    // Up to four framing bytes, four magic/major bytes, and three varints.
+    let magic_size = 4 + 4 + 10 + 2 + 2;
     let num_large_blocks: usize = input_size >> 14;
     let tail: usize = input_size.wrapping_sub(num_large_blocks << 24);
     let tail_overhead: usize = (if tail > (1i32 << 20) as usize {
@@ -2420,6 +2421,21 @@ impl<Alloc: BrotliAlloc> BrotliEncoderStateStruct<Alloc> {
         if delta > self.input_block_size() as u64 {
             return false;
         }
+        if delta == 0
+            && is_last
+            && self.ringbuffer_.data_mo.slice().is_empty()
+            && !self.params.magic_number
+            && !self.params.appendable
+            && !self.params.byte_align
+        {
+            self.last_bytes_ |= 3u16 << self.last_bytes_bits_;
+            self.last_bytes_bits_ += 2;
+            self.tiny_buf_[0] = self.last_bytes_ as u8;
+            self.tiny_buf_[1] = (self.last_bytes_ >> 8) as u8;
+            self.next_out_ = NextOut::TinyBuf(0);
+            *out_size = (usize::from(self.last_bytes_bits_) + 7) >> 3;
+            return true;
+        }
         let mut storage_ix: usize = usize::from(self.last_bytes_bits_);
         {
             let meta_size = max(
@@ -3268,7 +3284,7 @@ impl<Alloc: BrotliAlloc> BrotliEncoderStateStruct<Alloc> {
     }
 }
 
-const BROTLI_ENCODER_VERSION: u32 = 0x0900_1005;
+const BROTLI_ENCODER_VERSION: u32 = 0x0900_1006;
 
 // Older compilers, including the 1.59 MSRV, miss the use in the `const _` check below.
 #[allow(dead_code)]
@@ -3287,7 +3303,6 @@ const fn parse_version_component(component: &str) -> u32 {
     value
 }
 
-#[allow(dead_code)]
 const fn cargo_package_version() -> u32 {
     let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
     let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
@@ -3298,8 +3313,10 @@ const fn cargo_package_version() -> u32 {
     (major << 24) | (minor << 12) | patch
 }
 
+pub(crate) const CARGO_PACKAGE_VERSION: u32 = cargo_package_version();
+
 // Cargo verifies a package build before publishing, including this check.
-const _: () = if BROTLI_ENCODER_VERSION != cargo_package_version() {
+const _: () = if BROTLI_ENCODER_VERSION != CARGO_PACKAGE_VERSION {
     panic!("update BROTLI_ENCODER_VERSION to match Cargo.toml before publishing");
 };
 
@@ -3336,7 +3353,11 @@ impl<Alloc: BrotliAlloc> BrotliEncoderStateStruct<Alloc> {
         metablock_callback: &mut MetablockCallback,
     ) -> bool {
         let ret = self.encode_data(is_last != 0, force_flush != 0, out_size, metablock_callback);
-        *output = self.storage_.slice_mut();
+        *output = if ret && *out_size != 0 {
+            GetNextOut!(*self)
+        } else {
+            self.storage_.slice_mut()
+        };
         ret
     }
 }
@@ -3505,5 +3526,29 @@ mod test {
             }
             _ => panic!("quality 11 uses H10"),
         }
+    }
+
+    #[test]
+    fn test_empty_stream_does_not_set_up_the_hasher() {
+        let mut s = super::BrotliEncoderStateStruct::new(StandardAlloc::default());
+        s.set_parameter(super::BrotliEncoderParameter::BROTLI_PARAM_QUALITY, 9);
+        let mut output = [0u8; 16];
+        let (mut available_in, mut in_offset) = (0, 0);
+        let (mut available_out, mut out_offset) = (output.len(), 0);
+        let mut total_out = None;
+        assert!(s.compress_stream(
+            super::BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+            &mut available_in,
+            &[],
+            &mut in_offset,
+            &mut available_out,
+            &mut output[..],
+            &mut out_offset,
+            &mut total_out,
+            &mut |_, _, _, _| (),
+        ));
+        assert!(s.is_finished());
+        assert_eq!(&output[..out_offset], &[0x3b]);
+        assert!(matches!(s.hasher_, super::UnionHasher::Uninit));
     }
 }

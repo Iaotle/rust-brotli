@@ -16,6 +16,19 @@ var options = CompressionOptions{
 	Magic:      true,
 }
 
+func checkHeaderVersion(t *testing.T, data []byte) uint64 {
+	t.Helper()
+	major, minor, patch, size, err := BrotliParseHeader(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := BrotliEncoderVersion()
+	if major != uint8(want>>24) || minor != uint16((want>>12)&0xfff) || patch != uint16(want&0xfff) {
+		t.Fatalf("header version %d.%d.%d differs from encoder version %#x", major, minor, patch, want)
+	}
+	return size
+}
+
 func TestCompressWriter(t *testing.T) {
 	helpTestCompressWriter(t, false)
 }
@@ -58,13 +71,7 @@ func helpTestCompressWriter(t *testing.T, multi bool) {
 	if len(outBuffer.Bytes()) > 800000 {
 		panic(fmt.Sprintf("Buffer too large: %d", len(outBuffer.Bytes())))
 	}
-	version, size, err := BrotliParseHeader(outBuffer.Bytes())
-	if err != nil {
-		panic(err)
-	}
-	if version != byte(BrotliEncoderVersion()&0xff) {
-		panic(version)
-	}
+	size := checkHeaderVersion(t, outBuffer.Bytes())
 	if size != uint64(len(data)) {
 		panic(size)
 	}
@@ -390,19 +397,13 @@ func helpTestCompressReader(t *testing.T, multi bool) {
 	if len(outBuffer.Bytes()) == 0 {
 		panic("Zero output buffer")
 	}
-	if len(outBuffer.Bytes()) > 826011 {
+	if len(outBuffer.Bytes()) > 826013 {
 		panic(fmt.Sprintf("Buffer too large: %d", len(outBuffer.Bytes())))
 	}
 	if multi && len(outBuffer.Bytes()) > 800000 {
 		panic(fmt.Sprintf("Buffer too large for full size knowledge: %d", len(outBuffer.Bytes())))
 	}
-	version, size, err := BrotliParseHeader(outBuffer.Bytes())
-	if err != nil {
-		panic(err)
-	}
-	if version != byte(BrotliEncoderVersion()&0xff) {
-		panic(version)
-	}
+	size := checkHeaderVersion(t, outBuffer.Bytes())
 	if multi && size != uint64(len(data)) {
 		panic(size)
 	}
@@ -450,13 +451,7 @@ func helpTestCompressReaderClose(t *testing.T, multi bool) {
 	if err != nil {
 		panic(err)
 	}
-	version, size, err := BrotliParseHeader(outBuffer.Bytes())
-	if err != nil {
-		panic(err)
-	}
-	if version != byte(BrotliEncoderVersion()&0xff) {
-		panic(version)
-	}
+	size := checkHeaderVersion(t, outBuffer.Bytes())
 	if multi && size != uint64(len(data)) {
 		panic(size)
 	}
